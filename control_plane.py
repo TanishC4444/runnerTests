@@ -322,14 +322,32 @@ class GitHubTools:
             raise ControlPlaneError(f"GitHub returned HTTP {response.status_code}: {detail}")
         return response.json() if response.content else {}
 
-    def _validate_repo(self, owner: str, repo: str):
-        if owner not in self.config["allowed_owners"]:
-            raise ControlPlaneError(f"Owner {owner!r} is outside the configured allow-list")
+    def _resolve_owner(self, owner: str) -> str:
+        """The model has to guess the exact owner string from conversation
+        context every time, and `allowed_owners` was a strict, case-sensitive
+        match -- so a lowercase guess, stray whitespace, or an omitted owner
+        ('create a repo called X') would fail with a confusing allow-list
+        error even though the intended owner was obvious. Case-insensitively
+        match against the configured list first; if that also comes up empty
+        and exactly one owner is configured, just use that one instead of
+        forcing the model (or the user) to spell it out every time."""
+        candidate = (owner or "").strip()
+        allowed = self.config["allowed_owners"]
+        for real in allowed:
+            if candidate.lower() == real.lower():
+                return real
+        if len(allowed) == 1:
+            return allowed[0]
+        raise ControlPlaneError(f"Owner {owner!r} is outside the configured allow-list")
+
+    def _validate_repo(self, owner: str, repo: str) -> str:
+        resolved_owner = self._resolve_owner(owner)
         allowed = self.config.get("allowed_repositories", ["*"])
         if "*" not in allowed and repo not in allowed:
             raise ControlPlaneError(f"Repository {repo!r} is outside the configured allow-list")
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", repo):
             raise ControlPlaneError("Invalid repository name")
+        return resolved_owner
 
     def _validate_path(self, path: str):
         normalized = path.strip("/")
