@@ -2466,6 +2466,18 @@
           }
         }
       }
-    ]
+    ],
+    "response": {
+      "message": {
+        "role": "assistant",
+        "content": "Hey! Just here and ready to help. What can I do for you today?",
+        "thinking": "User says \"hi whats up\". We respond with a friendly short answer."
+      },
+      "usage": {
+        "prompt_tokens": 913,
+        "completion_tokens": 42,
+        "total_tokens": 955
+      }
+    }
   }
 ]
