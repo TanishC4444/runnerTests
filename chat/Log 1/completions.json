@@ -2813,6 +2813,28 @@
           }
         }
       }
-    ]
+    ],
+    "response": {
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "thinking": "User wants to create a repo named TestHermes. We need to use github_list_repositories to check if it exists. Then create if not. We need to ask for missing choices: visibility, README, license, gitignore. According to instructions: For new repositories, never choose visibility, README initialization, license, or gitignore on the user's behalf; ask for missing choices, combining them into at most three concise questions. So we need to ask the user for visibility, README, license, gitignore. We can ask up to three concise questions. Let's ask: visibility (public/private), include README? license? gitignore? We can combine into one question: \"Would you like the repo to be public or private? Should it include a README, a license, and a .gitignore file?\" That's one question. That covers all. Then we can create.",
+        "tool_calls": [
+          {
+            "id": "call_13p7w1gj",
+            "function": {
+              "index": 0,
+              "name": "github_list_repositories",
+              "arguments": {}
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 1152,
+        "completion_tokens": 198,
+        "total_tokens": 1350
+      }
+    }
   }
 ]
