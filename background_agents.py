@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import io
+import os
 import threading
 import time
 import uuid
+import zipfile
 from html.parser import HTMLParser
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
@@ -101,49 +104,110 @@ class WebResearcher:
         return "\n".join(lines)
 
 
-class HermesWorker:
-    """Optional local analyst using Ollama's small Hermes 3 model."""
+class CloudHermesWorker:
+    """Dispatch Hermes/Ollama work exclusively to a GitHub-hosted runner."""
 
-    def __init__(self, model: str = "hermes3:3b", url: str = "http://127.0.0.1:11434"):
-        self.model = model
-        self.url = url.rstrip("/")
+    def __init__(
+        self,
+        token: str,
+        repository: str = "TanishC4444/runnerTests",
+        workflow: str = "hermes_worker.yml",
+        ref: str = "main",
+    ):
+        self.token = token
+        self.owner, self.repo = repository.split("/", 1)
+        self.workflow = workflow
+        self.ref = ref
+        self.api = f"https://api.github.com/repos/{self.owner}/{self.repo}"
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+
+    def _request(self, method: str, path: str, **kwargs) -> Any:
+        response = requests.request(method, self.api + path, headers=self._headers(), timeout=45, **kwargs)
+        if not response.ok:
+            raise RuntimeError(f"GitHub cloud worker returned HTTP {response.status_code}: {response.text[:500]}")
+        return response.json() if response.content else {}
+
+    def runs(self, limit: int = 8) -> list[dict]:
+        payload = self._request(
+            "GET",
+            f"/actions/workflows/{self.workflow}/runs",
+            params={"event": "workflow_dispatch", "per_page": max(1, min(limit, 20))},
+        )
+        return [
+            {
+                "id": run["id"],
+                "title": run.get("display_title") or run.get("name"),
+                "status": run.get("status"),
+                "conclusion": run.get("conclusion"),
+                "created_at": run.get("created_at"),
+                "url": run.get("html_url"),
+            }
+            for run in payload.get("workflow_runs", [])
+        ]
 
     def status(self) -> dict:
         try:
-            response = requests.get(f"{self.url}/api/tags", timeout=2)
-            response.raise_for_status()
-            models = [item.get("name", "") for item in response.json().get("models", [])]
-            available = self.model in models or any(name.split(":")[0] == self.model.split(":")[0] for name in models)
-            return {"ollama": True, "model": self.model, "available": available, "installed_models": models}
-        except requests.RequestException:
-            return {"ollama": False, "model": self.model, "available": False, "installed_models": []}
+            return {
+                "location": "github-hosted",
+                "repository": f"{self.owner}/{self.repo}",
+                "workflow": self.workflow,
+                "model": "hermes3:3b",
+                "available": True,
+                "runs": self.runs(),
+            }
+        except Exception as error:
+            return {
+                "location": "github-hosted",
+                "repository": f"{self.owner}/{self.repo}",
+                "workflow": self.workflow,
+                "model": "hermes3:3b",
+                "available": False,
+                "runs": [],
+                "error": str(error),
+            }
 
     def analyze(self, objective: str) -> str:
-        status = self.status()
-        if not status["available"]:
-            return (
-                f"Hermes unavailable. Install Ollama, start it, and run `ollama pull {self.model}`. "
-                "The web researcher and Qwen synthesizer still completed this job."
-            )
-        response = requests.post(
-            f"{self.url}/api/chat",
-            json={
-                "model": self.model,
-                "stream": False,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": "You are the local background analyst. Identify assumptions, risks, concrete steps, and useful alternatives. Stay concise.",
-                    },
-                    {"role": "user", "content": objective},
-                ],
-                "options": {"temperature": 0.2, "num_predict": 500},
-            },
-            timeout=180,
+        cloud_job_id = uuid.uuid4().hex[:12]
+        started = time.time()
+        self._request(
+            "POST",
+            f"/actions/workflows/{self.workflow}/dispatches",
+            json={"ref": self.ref, "inputs": {"job_id": cloud_job_id, "objective": objective[:5000]}},
         )
-        if not response.ok:
-            raise RuntimeError(f"Hermes returned HTTP {response.status_code}: {response.text[:500]}")
-        return (response.json().get("message", {}).get("content") or "No Hermes result returned.").strip()
+        run = self._wait_for_run(cloud_job_id, started)
+        if run.get("conclusion") != "success":
+            raise RuntimeError(f"Hermes workflow ended with {run.get('conclusion') or run.get('status')}: {run.get('html_url')}")
+        artifacts = self._request("GET", f"/actions/runs/{run['id']}/artifacts").get("artifacts", [])
+        artifact = next((item for item in artifacts if item.get("name") == f"hermes-{cloud_job_id}"), None)
+        if not artifact:
+            raise RuntimeError(f"Hermes workflow completed without its result artifact: {run.get('html_url')}")
+        archive = requests.get(artifact["archive_download_url"], headers=self._headers(), timeout=60)
+        archive.raise_for_status()
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
+            payload = json.loads(zipped.read("hermes_result.json").decode("utf-8"))
+        if payload.get("error"):
+            raise RuntimeError(f"Cloud Hermes failed: {payload['error']}")
+        return str(payload.get("result") or "Cloud Hermes returned no analysis.").strip()
+
+    def _wait_for_run(self, cloud_job_id: str, started: float) -> dict:
+        deadline = time.time() + 1800
+        title = f"Hermes {cloud_job_id}"
+        matched = None
+        while time.time() < deadline:
+            for run in self.runs(limit=20):
+                if run.get("title") == title:
+                    matched = run
+                    break
+            if matched and matched.get("status") == "completed":
+                return matched
+            time.sleep(5 if matched else 3)
+        raise RuntimeError(f"Timed out waiting for GitHub Hermes job {cloud_job_id}")
 
 
 class BackgroundAgentManager:
@@ -152,7 +216,7 @@ class BackgroundAgentManager:
     def __init__(
         self,
         web: WebResearcher,
-        hermes: HermesWorker,
+        hermes: CloudHermesWorker,
         synthesizer: Callable[[str], str],
     ):
         self.web = web

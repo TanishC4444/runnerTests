@@ -14,7 +14,8 @@ from typing import Any
 
 import requests
 
-from background_agents import BackgroundAgentManager, HermesWorker, WebResearcher
+from background_agents import BackgroundAgentManager, CloudHermesWorker, WebResearcher
+from dashboard_server import DashboardServer
 from github_mcp import GitHubConnectionError, GitHubGateway, Tool
 
 
@@ -265,8 +266,10 @@ def main() -> None:
     gateway = GitHubGateway(token, os.environ.get("GITHUB_MCP_TOOLSETS", "context,repos,issues,pull_requests,actions"))
     if args.check:
         result = gateway.check()
-        result["hermes"] = HermesWorker(
-            os.environ.get("HERMES_MODEL", "hermes3:3b"), os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
+        result["hermes"] = CloudHermesWorker(
+            token,
+            os.environ.get("HERMES_REPOSITORY", "TanishC4444/runnerTests"),
+            os.environ.get("HERMES_WORKFLOW", "hermes_worker.yml"),
         ).status()
         print(json.dumps(result, indent=2))
         if result["mode"] != "mcp":
@@ -274,11 +277,23 @@ def main() -> None:
         return
 
     agent = PrototypeAgent(gateway, require("GROQ_API_KEY"), os.environ.get("GROQ_MODEL", DEFAULT_MODEL))
-    hermes = HermesWorker(os.environ.get("HERMES_MODEL", "hermes3:3b"), os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434"))
+    hermes = CloudHermesWorker(
+        token,
+        os.environ.get("HERMES_REPOSITORY", "TanishC4444/runnerTests"),
+        os.environ.get("HERMES_WORKFLOW", "hermes_worker.yml"),
+    )
     background = BackgroundAgentManager(agent.web, hermes, agent.synthesize)
     agent.attach_background(background)
     check = gateway.check()
     print(f"GitHub connected as {check['github_user']} via {check['mode']} ({check['tool_count']} tools).")
+    dashboard = DashboardServer(
+        background,
+        gateway,
+        hermes,
+        port=int(os.environ.get("DASHBOARD_PORT", "8765")),
+    )
+    dashboard.start()
+    print(f"Dashboard: http://127.0.0.1:{dashboard.port}")
     from voice_input import VoiceInput, VoiceInputError
 
     voice: VoiceInput | None = None
@@ -326,6 +341,7 @@ def main() -> None:
     finally:
         if voice is not None:
             voice.close()
+        dashboard.stop()
 
 
 if __name__ == "__main__":
