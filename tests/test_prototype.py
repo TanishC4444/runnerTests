@@ -63,6 +63,12 @@ class PrototypeTests(unittest.TestCase):
         tool = Tool("create_issue", "Create issue", {"type": "object"}, False)
         self.assertFalse(tool.read_only)
 
+    def test_web_and_background_intents_are_distinct_from_github(self):
+        self.assertTrue(PrototypeAgent._wants_web("search the web for today's news"))
+        self.assertFalse(PrototypeAgent._is_github_request("search the web for today's news"))
+        self.assertTrue(PrototypeAgent._wants_background("use multiple agents in the background"))
+        self.assertTrue(PrototypeAgent._is_github_request("show my latest GitHub workflow"))
+
 
 if __name__ == "__main__":
     unittest.main()

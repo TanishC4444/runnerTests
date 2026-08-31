@@ -1,14 +1,16 @@
 # runnerTests — simplified prototype
 
-This is a small text-or-voice GitHub assistant. Qwen selects one relevant
-GitHub tool, the official GitHub MCP server runs it, and the result comes back
-into the conversation. Voice is transcribed locally with Vosk.
+This is one text-and-voice assistant with GitHub MCP, current web research, and
+optional multi-agent background work. Voice is transcribed locally with Vosk;
+Qwen handles the main conversation; Groq Compound Mini searches the web; and a
+local Hermes 3 model can contribute a second analysis in background jobs.
 
 ## The only files you need for the prototype
 
 - `prototype.py` — launch command, chat loop, tool selection, and write approval.
 - `github_mcp.py` — GitHub MCP connection and a limited REST read fallback.
 - `voice_input.py` — pause-based offline microphone transcription.
+- `background_agents.py` — web researcher, local Hermes analyst, and job manager.
 - `model/` — the bundled offline English speech model.
 - `.env` — your two local credentials; it is ignored by Git.
 - `tests/test_prototype.py` — fast tests that do not make network calls.
@@ -20,16 +22,33 @@ into the conversation. Voice is transcribed locally with Vosk.
 3. Set `GROQ_API_KEY`.
 4. Install dependencies: `python3 -m pip install -r requirements.txt`.
 5. Verify the GitHub MCP connection: `python3 prototype.py --check`.
-6. Start the prototype: `python3 prototype.py`.
-7. Or start voice input: `python3 prototype.py --voice`.
+6. Start everything: `python3 prototype.py`.
 
 Try: `List my recently updated repositories`, `Read README.md from
 TanishC4444/runnerTests`, or `Show recent workflow runs for runnerTests`.
 
-In voice mode, wait for `Listening…`, speak, and pause for about three quarters
-of a second. The transcript is printed and used exactly like typed input. This
-bundled model transcribes English speech; it does not translate between
-languages.
+At the normal prompt, type a request or press Enter without typing to activate
+the microphone. Speak and pause for about three quarters of a second. The
+transcript is used in the same conversation as typed input.
+
+Current web questions such as `search the web for today's AI news` automatically
+use Groq Compound Mini web search. To start a background team naturally, say
+`in the background, use multiple agents to research ...`. Check progress with
+`/jobs` and read a finished answer with `/result JOB_ID`.
+
+## Optional local Hermes agent
+
+The app works without a local model. To add the lightweight local analyst:
+
+```bash
+brew install ollama
+ollama serve
+ollama pull hermes3:3b
+```
+
+Hermes 3 3B is about 2 GB. Background jobs then run the web researcher and
+Hermes analyst in parallel, followed by a concise Qwen synthesis. The main chat
+stays usable while they work.
 
 The prototype sends only the single best-matching tool to Qwen on each model
 call. This keeps the request under the current 8,000-token-per-minute Groq tier.

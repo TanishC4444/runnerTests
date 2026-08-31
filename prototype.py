@@ -14,6 +14,7 @@ from typing import Any
 
 import requests
 
+from background_agents import BackgroundAgentManager, HermesWorker, WebResearcher
 from github_mcp import GitHubConnectionError, GitHubGateway, Tool
 
 
@@ -54,6 +55,27 @@ class PrototypeAgent:
         self.api_key = api_key
         self.model = model
         self.history: list[dict] = []
+        self.web = WebResearcher(api_key)
+        self.background: BackgroundAgentManager | None = None
+
+    def attach_background(self, manager: BackgroundAgentManager) -> None:
+        self.background = manager
+
+    @staticmethod
+    def _is_github_request(text: str) -> bool:
+        words = set(re.findall(r"[a-z0-9]+", text.lower()))
+        return bool(words & {"github", "repo", "repos", "repository", "commit", "branch", "issue", "workflow", "actions", "pull", "readme"})
+
+    @staticmethod
+    def _wants_web(text: str) -> bool:
+        lowered = text.lower()
+        words = set(re.findall(r"[a-z0-9]+", lowered))
+        return "search the web" in lowered or "look up online" in lowered or bool(words & {"today", "current", "news", "online", "web"})
+
+    @staticmethod
+    def _wants_background(text: str) -> bool:
+        lowered = text.lower()
+        return any(phrase in lowered for phrase in ("multi agent", "multi-agent", "in the background", "in parallel", "use agents", "deep research"))
 
     @staticmethod
     def _score(tool: Tool, request: str) -> int:
@@ -127,8 +149,7 @@ class PrototypeAgent:
                 chosen.append(tool)
         if chosen:
             return chosen[:limit]
-        safe_reads = [tool for tool in ranked if tool.read_only]
-        return safe_reads[: min(limit, len(safe_reads))]
+        return []
 
     def _completion(self, messages: list[dict], tools: list[Tool]) -> dict:
         payload = {
@@ -160,6 +181,11 @@ class PrototypeAgent:
         return input("Run this GitHub write? [y/N] ").strip().lower() in ("y", "yes")
 
     def ask(self, text: str) -> str:
+        if self.background and self._wants_background(text):
+            job = self.background.submit(text)
+            return f"Started background job {job['id']}. Use /jobs to check it and /result {job['id']} when it finishes."
+        if self._wants_web(text) and not self._is_github_request(text):
+            return self.web.research(text)
         selected = self.select_tools(text)
         by_name = {tool.name: tool for tool in selected}
         messages = [
@@ -205,6 +231,22 @@ class PrototypeAgent:
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": compact_result(result)})
         return "I stopped after three tool steps to avoid a loop. Try a more specific request."
 
+    def synthesize(self, text: str) -> str:
+        message = self._completion(
+            [
+                {
+                    "role": "system",
+                    "content": (
+                        "Synthesize only the supplied agent results. Never fill missing facts from memory. "
+                        "Preserve useful source URLs, flag uncertainty, and state clearly when an agent was unavailable."
+                    ),
+                },
+                {"role": "user", "content": text},
+            ],
+            [],
+        )
+        return (message.get("content") or "No synthesis returned.").strip()
+
 
 def require(name: str) -> str:
     value = os.environ.get(name, "").strip()
@@ -217,65 +259,73 @@ def main() -> None:
     load_env()
     parser = argparse.ArgumentParser(description="Small GitHub MCP prototype")
     parser.add_argument("--check", action="store_true", help="Verify GitHub REST and MCP connectivity")
-    parser.add_argument("--voice", action="store_true", help="Use the microphone as text input")
     args = parser.parse_args()
 
     token = os.environ.get("GITHUB_TOKEN") or require("GH_TOKEN")
     gateway = GitHubGateway(token, os.environ.get("GITHUB_MCP_TOOLSETS", "context,repos,issues,pull_requests,actions"))
     if args.check:
         result = gateway.check()
+        result["hermes"] = HermesWorker(
+            os.environ.get("HERMES_MODEL", "hermes3:3b"), os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
+        ).status()
         print(json.dumps(result, indent=2))
         if result["mode"] != "mcp":
             raise SystemExit(2)
         return
 
     agent = PrototypeAgent(gateway, require("GROQ_API_KEY"), os.environ.get("GROQ_MODEL", DEFAULT_MODEL))
+    hermes = HermesWorker(os.environ.get("HERMES_MODEL", "hermes3:3b"), os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434"))
+    background = BackgroundAgentManager(agent.web, hermes, agent.synthesize)
+    agent.attach_background(background)
     check = gateway.check()
     print(f"GitHub connected as {check['github_user']} via {check['mode']} ({check['tool_count']} tools).")
-    if args.voice:
-        from voice_input import VoiceInput, VoiceInputError
+    from voice_input import VoiceInput, VoiceInputError
 
-        voice = VoiceInput(ROOT / "model")
-        print("Voice mode ready. Speak after the prompt; pause to submit. Press Ctrl+C to stop.")
-        try:
-            while True:
-                print("\nListening…", flush=True)
+    voice: VoiceInput | None = None
+    print("Type normally, press Enter on an empty prompt to speak, or use /help.")
+    try:
+        while True:
+            try:
+                text = input("\nYou (type or Enter=voice): ").strip()
+            except EOFError:
+                return
+            if not text:
+                if voice is None:
+                    voice = VoiceInput(ROOT / "model")
+                print("Listening…", flush=True)
                 text = voice.listen()
                 if not text:
                     print("I did not catch that. Try again.")
                     continue
                 print(f"You (voice): {text}")
+            if text in ("/quit", "/exit"):
+                return
+            if text == "/help":
+                print("Enter=voice · /tools · /jobs · /result JOB_ID · /quit")
+                continue
+            if text == "/tools":
+                print("\n".join(tool.name for tool in gateway.tools()))
+                continue
+            if text == "/jobs":
+                jobs = background.list()
+                print("No background jobs." if not jobs else "\n".join(f"{job['id']} · {job['status']} · {job['objective']}" for job in jobs))
+                continue
+            if text.startswith("/result "):
                 try:
-                    print(f"Assistant: {agent.ask(text)}")
-                except (RuntimeError, GitHubConnectionError, requests.RequestException, json.JSONDecodeError) as error:
-                    print(f"Error: {error}")
-        except (KeyboardInterrupt, VoiceInputError) as error:
-            if str(error):
-                print(f"\n{error}")
-            else:
-                print()
-        finally:
+                    job = background.get(text.split(maxsplit=1)[1])
+                    print(job["result"] or json.dumps(job, indent=2))
+                except KeyError as error:
+                    print(error)
+                continue
+            try:
+                print(f"\nAssistant: {agent.ask(text)}")
+            except (RuntimeError, GitHubConnectionError, VoiceInputError, requests.RequestException, json.JSONDecodeError) as error:
+                print(f"\nError: {error}")
+    except KeyboardInterrupt:
+        print()
+    finally:
+        if voice is not None:
             voice.close()
-        return
-
-    print("Type a GitHub request, /tools, or /quit.")
-    while True:
-        try:
-            text = input("\nYou: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return
-        if not text:
-            continue
-        if text in ("/quit", "/exit"):
-            return
-        if text == "/tools":
-            print("\n".join(tool.name for tool in gateway.tools()))
-            continue
-        try:
-            print(f"\nAssistant: {agent.ask(text)}")
-        except (RuntimeError, GitHubConnectionError, requests.RequestException, json.JSONDecodeError) as error:
-            print(f"\nError: {error}")
 
 
 if __name__ == "__main__":
