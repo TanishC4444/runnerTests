@@ -3219,6 +3219,18 @@
           }
         }
       }
-    ]
+    ],
+    "response": {
+      "message": {
+        "role": "assistant",
+        "content": "Hello!",
+        "thinking": "User says \"hi\". No action needed."
+      },
+      "usage": {
+        "prompt_tokens": 1361,
+        "completion_tokens": 21,
+        "total_tokens": 1382
+      }
+    }
   }
 ]
