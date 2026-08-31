@@ -19,6 +19,7 @@ from dashboard_server import DashboardServer
 from github_mcp import GitHubConnectionError, GitHubGateway, Tool
 from mcp_hub import MCPHub
 from runtime_registry import RuntimeRegistry
+from speech_output import SpeechOutput
 
 
 ROOT = Path(__file__).resolve().parent
@@ -301,6 +302,16 @@ def main() -> None:
         storage_path=ROOT / "runtime_data" / "jobs.json",
     )
     agent.attach_background(background)
+    tts_enabled = os.environ.get("TTS_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off")
+    try:
+        tts_rate = int(os.environ.get("TTS_RATE", "195"))
+    except ValueError:
+        tts_rate = 195
+    speech = SpeechOutput(
+        enabled=tts_enabled,
+        voice=os.environ.get("TTS_VOICE", ""),
+        rate=tts_rate,
+    )
     check = gateway.check()
     print(f"GitHub connected as {check['github_user']} via {check['mode']} ({check['tool_count']} tools).")
     dashboard = DashboardServer(
@@ -308,6 +319,7 @@ def main() -> None:
         gateway,
         cloud,
         registry,
+        speech,
         port=int(os.environ.get("DASHBOARD_PORT", "8765")),
     )
     dashboard.start()
@@ -315,13 +327,14 @@ def main() -> None:
     from voice_input import VoiceInput, VoiceInputError
 
     voice: VoiceInput | None = None
-    print("Type normally, press Enter on an empty prompt to speak, or use /help.")
+    print("Type normally, press Enter on an empty prompt to speak, or use /help. Replies speak automatically.")
     try:
         while True:
             try:
                 text = input("\nYou (type or Enter=voice): ").strip()
             except EOFError:
                 return
+            speech.stop()
             if not text:
                 if voice is None:
                     voice = VoiceInput(ROOT / "model")
@@ -334,7 +347,16 @@ def main() -> None:
             if text in ("/quit", "/exit"):
                 return
             if text == "/help":
-                print("Enter=voice · /tools · /mcps · /skills · /agents · /run SKILL REQUEST · /jobs · /result JOB_ID · /quit")
+                print("Enter=voice/interrupt · /mute · /unmute · /tools · /mcps · /skills · /agents · /run SKILL REQUEST · /jobs · /result JOB_ID · /quit")
+                continue
+            if text == "/mute":
+                speech.set_enabled(False)
+                print("Spoken replies muted.")
+                continue
+            if text == "/unmute":
+                speech.set_enabled(True)
+                print("Spoken replies enabled." if speech.available else "Text-to-speech is unavailable on this system.")
+                speech.speak("Spoken replies enabled.")
                 continue
             if text == "/tools":
                 print("\n".join(tool.name for tool in gateway.tools()))
@@ -354,7 +376,9 @@ def main() -> None:
                     print("Use /run SKILL REQUEST. Run /skills to see valid skill ids.")
                 else:
                     job = background.submit(parts[2], parts[1])
-                    print(f"Started {job['skill']} job {job['id']}.")
+                    message = f"Started {job['skill']} job {job['id']}."
+                    print(message)
+                    speech.speak(message)
                 continue
             if text == "/jobs":
                 jobs = background.list()
@@ -363,12 +387,16 @@ def main() -> None:
             if text.startswith("/result "):
                 try:
                     job = background.get(text.split(maxsplit=1)[1])
-                    print(job["result"] or json.dumps(job, indent=2))
+                    message = job["result"] or json.dumps(job, indent=2)
+                    print(message)
+                    speech.speak(message)
                 except KeyError as error:
                     print(error)
                 continue
             try:
-                print(f"\nAssistant: {agent.ask(text)}")
+                answer = agent.ask(text)
+                print(f"\nAssistant: {answer}")
+                speech.speak(answer)
             except (RuntimeError, GitHubConnectionError, VoiceInputError, requests.RequestException, json.JSONDecodeError) as error:
                 print(f"\nError: {error}")
     except KeyboardInterrupt:
@@ -376,6 +404,7 @@ def main() -> None:
     finally:
         if voice is not None:
             voice.close()
+        speech.close()
         dashboard.stop()
 
 

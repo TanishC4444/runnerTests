@@ -66,7 +66,7 @@
     <section class="grid">
       <article class="card"><div class="label">GitHub MCP</div><div class="value" id="github-value">—</div><div class="detail" id="github-detail">Checking connection</div></article>
       <article class="card"><div class="label">Cloud agents</div><div class="value" id="hermes-value">—</div><div class="detail" id="hermes-detail">Checking workflow</div></article>
-      <article class="card"><div class="label">Voice input</div><div class="value ok">Local</div><div class="detail" id="voice-detail">Vosk English · Enter to speak</div></article>
+      <article class="card"><div class="label">Voice conversation</div><div class="value ok" id="voice-value">Listen + speak</div><div class="detail" id="voice-detail">Vosk input · macOS speech output</div></article>
       <article class="card"><div class="label">Web research</div><div class="value ok">Ready</div><div class="detail" id="web-detail">Compound Mini · DuckDuckGo fallback</div></article>
       <article class="card"><div class="label">Extensions</div><div class="value ok" id="extension-value">—</div><div class="detail" id="extension-detail">Loading registries</div></article>
     </section>
@@ -109,6 +109,10 @@
         document.querySelector("#hermes-value").textContent = data.hermes.available ? "GitHub-hosted" : "Unavailable";
         document.querySelector("#hermes-value").className = `value ${data.hermes.available ? "ok" : "bad"}`;
         document.querySelector("#hermes-detail").textContent = `${(data.hermes.models || []).length} profiles · ${data.hermes.workflow}`;
+        const tts = data.voice.tts || {};
+        document.querySelector("#voice-value").textContent = tts.enabled ? (tts.playing ? "Speaking" : "Ready") : "Muted";
+        document.querySelector("#voice-value").className = `value ${tts.enabled ? "ok" : "warn"}`;
+        document.querySelector("#voice-detail").textContent = `${data.voice.model} input · ${tts.engine || "speech unavailable"} output · Enter interrupts`;
         const registry = data.registry || {mcps: [], skills: [], agents: []};
         document.querySelector("#extension-value").textContent = `${registry.skills.length} skills`;
         document.querySelector("#extension-detail").textContent = `${registry.mcps.length} MCPs · ${registry.agents.length} cloud agents`;

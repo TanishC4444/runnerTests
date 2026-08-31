@@ -17,10 +17,14 @@ runners. Ollama and its models are never installed on this Mac.
 
 At the prompt, type normally or press Enter on an empty line and speak. Voice
 becomes text inside the same conversation; there is no separate voice mode.
+Assistant replies are spoken automatically using macOS text-to-speech. Press
+Enter while it is talking to interrupt it and immediately start microphone
+input, or start typing a replacement request.
 
 Useful commands:
 
 - `/tools` — available MCP tools.
+- `/mute` and `/unmute` — disable or enable spoken replies.
 - `/mcps`, `/skills`, `/agents` — enabled extension definitions.
 - `/run code_plan describe what to build` — start one exact team.
 - `/jobs` and `/result JOB_ID` — inspect background work.
@@ -42,7 +46,7 @@ the background” selects web research, Hermes analysis, and Llama review.
 - `.github/workflows/agent_worker.yml` — isolated, read-only cloud worker.
 - `.github/scripts/cloud_agent.py` — bounded Ollama call used inside that worker.
 - `dashboard_server.py` and `dashboard/index.html` — local, read-only monitor.
-- `voice_input.py` and `model/` — offline speech-to-text on this Mac.
+- `voice_input.py`, `speech_output.py`, and `model/` — offline speech-to-text plus interruptible macOS spoken replies.
 - `runtime_data/jobs.json` — restart-safe local job history; generated and ignored by Git.
 
 ## Add an MCP
