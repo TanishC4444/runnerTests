@@ -1,4 +1,4 @@
-"""Small background agent team: web research, local Hermes, Qwen synthesis."""
+"""Background teams: web research, GitHub-hosted Ollama agents, Qwen synthesis."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import time
 import uuid
 import zipfile
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -104,20 +105,22 @@ class WebResearcher:
         return "\n".join(lines)
 
 
-class CloudHermesWorker:
-    """Dispatch Hermes/Ollama work exclusively to a GitHub-hosted runner."""
+class CloudAgentWorker:
+    """Dispatch allowlisted Ollama profiles exclusively to GitHub-hosted runners."""
 
     def __init__(
         self,
         token: str,
         repository: str = "TanishC4444/runnerTests",
-        workflow: str = "hermes_worker.yml",
+        workflow: str = "agent_worker.yml",
         ref: str = "main",
+        registry: Any | None = None,
     ):
         self.token = token
         self.owner, self.repo = repository.split("/", 1)
         self.workflow = workflow
         self.ref = ref
+        self.registry = registry
         self.api = f"https://api.github.com/repos/{self.owner}/{self.repo}"
 
     def _headers(self) -> dict[str, str]:
@@ -157,7 +160,7 @@ class CloudHermesWorker:
                 "location": "github-hosted",
                 "repository": f"{self.owner}/{self.repo}",
                 "workflow": self.workflow,
-                "model": "hermes3:3b",
+                "models": [item["model"] for item in self.registry.enabled("agents")] if self.registry else ["hermes3:3b"],
                 "available": True,
                 "runs": self.runs(),
             }
@@ -166,38 +169,46 @@ class CloudHermesWorker:
                 "location": "github-hosted",
                 "repository": f"{self.owner}/{self.repo}",
                 "workflow": self.workflow,
-                "model": "hermes3:3b",
+                "models": [item["model"] for item in self.registry.enabled("agents")] if self.registry else ["hermes3:3b"],
                 "available": False,
                 "runs": [],
                 "error": str(error),
             }
 
-    def analyze(self, objective: str) -> str:
+    def run(self, agent_id: str, objective: str) -> str:
+        if self.registry:
+            self.registry.agent(agent_id)
         cloud_job_id = uuid.uuid4().hex[:12]
-        started = time.time()
         self._request(
             "POST",
             f"/actions/workflows/{self.workflow}/dispatches",
-            json={"ref": self.ref, "inputs": {"job_id": cloud_job_id, "objective": objective[:5000]}},
+            json={
+                "ref": self.ref,
+                "inputs": {"job_id": cloud_job_id, "profile": agent_id, "objective": objective[:5000]},
+            },
         )
-        run = self._wait_for_run(cloud_job_id, started)
+        run = self._wait_for_run(cloud_job_id)
         if run.get("conclusion") != "success":
-            raise RuntimeError(f"Hermes workflow ended with {run.get('conclusion') or run.get('status')}: {run.get('html_url')}")
+            raise RuntimeError(f"Cloud agent ended with {run.get('conclusion') or run.get('status')}: {run.get('html_url')}")
         artifacts = self._request("GET", f"/actions/runs/{run['id']}/artifacts").get("artifacts", [])
-        artifact = next((item for item in artifacts if item.get("name") == f"hermes-{cloud_job_id}"), None)
+        artifact = next((item for item in artifacts if item.get("name") == f"agent-{cloud_job_id}"), None)
         if not artifact:
-            raise RuntimeError(f"Hermes workflow completed without its result artifact: {run.get('html_url')}")
+            raise RuntimeError(f"Cloud agent completed without its result artifact: {run.get('html_url')}")
         archive = requests.get(artifact["archive_download_url"], headers=self._headers(), timeout=60)
         archive.raise_for_status()
         with zipfile.ZipFile(io.BytesIO(archive.content)) as zipped:
-            payload = json.loads(zipped.read("hermes_result.json").decode("utf-8"))
+            payload = json.loads(zipped.read("agent_result.json").decode("utf-8"))
         if payload.get("error"):
-            raise RuntimeError(f"Cloud Hermes failed: {payload['error']}")
-        return str(payload.get("result") or "Cloud Hermes returned no analysis.").strip()
+            raise RuntimeError(f"Cloud agent failed: {payload['error']}")
+        return str(payload.get("result") or "Cloud agent returned no analysis.").strip()
 
-    def _wait_for_run(self, cloud_job_id: str, started: float) -> dict:
+    def analyze(self, objective: str) -> str:
+        """Compatibility shortcut for the original single Hermes worker."""
+        return self.run("hermes_analyst", objective)
+
+    def _wait_for_run(self, cloud_job_id: str) -> dict:
         deadline = time.time() + 1800
-        title = f"Hermes {cloud_job_id}"
+        title = f"Agent {cloud_job_id}"
         matched = None
         while time.time() < deadline:
             for run in self.runs(limit=20):
@@ -207,7 +218,10 @@ class CloudHermesWorker:
             if matched and matched.get("status") == "completed":
                 return matched
             time.sleep(5 if matched else 3)
-        raise RuntimeError(f"Timed out waiting for GitHub Hermes job {cloud_job_id}")
+        raise RuntimeError(f"Timed out waiting for GitHub cloud agent {cloud_job_id}")
+
+
+CloudHermesWorker = CloudAgentWorker
 
 
 class BackgroundAgentManager:
@@ -216,32 +230,64 @@ class BackgroundAgentManager:
     def __init__(
         self,
         web: WebResearcher,
-        hermes: CloudHermesWorker,
+        hermes: CloudAgentWorker,
         synthesizer: Callable[[str], str],
+        registry: Any | None = None,
+        storage_path: Path | None = None,
     ):
         self.web = web
         self.hermes = hermes
         self.synthesizer = synthesizer
+        self.registry = registry
+        self.storage_path = storage_path
         self.jobs: dict[str, dict[str, Any]] = {}
         self.lock = threading.RLock()
+        self._load()
 
-    def submit(self, objective: str) -> dict:
+    def _load(self) -> None:
+        if not self.storage_path or not self.storage_path.exists():
+            return
+        try:
+            loaded = json.loads(self.storage_path.read_text(encoding="utf-8"))
+            for job in loaded:
+                if job.get("status") in ("queued", "running"):
+                    job["status"] = "interrupted"
+                    job.setdefault("errors", []).append("The local app stopped before this job was collected.")
+            self.jobs = {job["id"]: job for job in loaded}
+        except (OSError, json.JSONDecodeError, KeyError):
+            self.jobs = {}
+
+    def _save(self) -> None:
+        if not self.storage_path:
+            return
+        self.storage_path.parent.mkdir(parents=True, exist_ok=True)
+        self.storage_path.write_text(json.dumps(list(self.jobs.values()), ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def submit(self, objective: str, skill_id: str | None = None) -> dict:
+        skill = None
+        if self.registry:
+            skill = self.registry.skills.get(skill_id) if skill_id else self.registry.skill_for(objective)
+            if not skill or not skill.get("enabled") or not skill.get("agents"):
+                skill = self.registry.skills.get("deep_research")
+        cloud_agents = list(skill.get("agents", [])) if skill else ["hermes"]
+        use_web = bool(skill.get("use_web", True)) if skill else True
         job_id = uuid.uuid4().hex[:8]
+        steps = ([{"agent": "web", "status": "queued"}] if use_web else []) + [
+            {"agent": agent_id, "status": "queued"} for agent_id in cloud_agents
+        ] + [{"agent": "qwen_synthesizer", "status": "queued"}]
         job = {
             "id": job_id,
             "objective": objective,
             "status": "queued",
             "created_at": time.time(),
-            "steps": [
-                {"agent": "web", "status": "queued"},
-                {"agent": "hermes", "status": "queued"},
-                {"agent": "qwen_synthesizer", "status": "queued"},
-            ],
+            "skill": skill.get("id") if skill else "legacy_team",
+            "steps": steps,
             "result": None,
             "errors": [],
         }
         with self.lock:
             self.jobs[job_id] = job
+            self._save()
         threading.Thread(target=self._run, args=(job_id,), daemon=True, name=f"agent-job-{job_id}").start()
         return self.get(job_id)
 
@@ -251,6 +297,7 @@ class BackgroundAgentManager:
                 if step["agent"] == agent:
                     step["status"] = status
             self.jobs[job_id]["status"] = "running"
+            self._save()
 
     def _run(self, job_id: str) -> None:
         objective = self.jobs[job_id]["objective"]
@@ -267,14 +314,18 @@ class BackgroundAgentManager:
                     self.jobs[job_id]["errors"].append(f"{name}: {error}")
                 self._set_step(job_id, name, "failed")
 
-        workers = [
-            threading.Thread(target=run_agent, args=("web", self.web.research), daemon=True),
-            threading.Thread(target=run_agent, args=("hermes", self.hermes.analyze), daemon=True),
-        ]
+        job = self.jobs[job_id]
+        cloud_ids = [step["agent"] for step in job["steps"] if step["agent"] not in ("web", "qwen_synthesizer")]
+        workers = []
+        if any(step["agent"] == "web" for step in job["steps"]):
+            workers.append(threading.Thread(target=run_agent, args=("web", self.web.research), daemon=True))
+        for agent_id in cloud_ids:
+            function = self.hermes.analyze if agent_id == "hermes" else lambda request, profile=agent_id: self.hermes.run(profile, request)
+            workers.append(threading.Thread(target=run_agent, args=(agent_id, function), daemon=True))
         for worker in workers:
             worker.start()
         for worker in workers:
-            worker.join(timeout=180)
+            worker.join(timeout=1800)
 
         self._set_step(job_id, "qwen_synthesizer", "running")
         try:
@@ -285,16 +336,20 @@ class BackgroundAgentManager:
             with self.lock:
                 self.jobs[job_id]["result"] = result
                 self.jobs[job_id]["status"] = "completed"
+                self._save()
             self._set_step(job_id, "qwen_synthesizer", "completed")
             with self.lock:
                 self.jobs[job_id]["status"] = "completed"
+                self._save()
         except Exception as error:
             with self.lock:
                 self.jobs[job_id]["errors"].append(f"qwen_synthesizer: {error}")
                 self.jobs[job_id]["status"] = "failed"
+                self._save()
             self._set_step(job_id, "qwen_synthesizer", "failed")
             with self.lock:
                 self.jobs[job_id]["status"] = "failed"
+                self._save()
 
     def get(self, job_id: str) -> dict:
         with self.lock:

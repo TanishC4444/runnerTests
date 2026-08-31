@@ -14,9 +14,11 @@ from typing import Any
 
 import requests
 
-from background_agents import BackgroundAgentManager, CloudHermesWorker, WebResearcher
+from background_agents import BackgroundAgentManager, CloudAgentWorker, WebResearcher
 from dashboard_server import DashboardServer
 from github_mcp import GitHubConnectionError, GitHubGateway, Tool
+from mcp_hub import MCPHub
+from runtime_registry import RuntimeRegistry
 
 
 ROOT = Path(__file__).resolve().parent
@@ -51,13 +53,14 @@ def compact_result(value: Any, limit: int = 6000) -> str:
 class PrototypeAgent:
     """One model loop with a deliberately small per-turn tool catalog."""
 
-    def __init__(self, github: GitHubGateway, api_key: str, model: str = DEFAULT_MODEL):
+    def __init__(self, github: Any, api_key: str, model: str = DEFAULT_MODEL, registry: RuntimeRegistry | None = None):
         self.github = github
         self.api_key = api_key
         self.model = model
         self.history: list[dict] = []
         self.web = WebResearcher(api_key)
         self.background: BackgroundAgentManager | None = None
+        self.registry = registry
 
     def attach_background(self, manager: BackgroundAgentManager) -> None:
         self.background = manager
@@ -177,14 +180,15 @@ class PrototypeAgent:
     def _confirm(tool: Tool, arguments: dict) -> bool:
         if tool.read_only:
             return True
-        print(f"\nApproval required: {tool.name}")
+        print(f"\nApproval required for MCP write: {tool.name}")
         print(json.dumps(arguments, indent=2))
-        return input("Run this GitHub write? [y/N] ").strip().lower() in ("y", "yes")
+        return input("Run this write? [y/N] ").strip().lower() in ("y", "yes")
 
     def ask(self, text: str) -> str:
+        skill = self.registry.skill_for(text) if self.registry else None
         if self.background and self._wants_background(text):
-            job = self.background.submit(text)
-            return f"Started background job {job['id']}. Use /jobs to check it and /result {job['id']} when it finishes."
+            job = self.background.submit(text, skill.get("id") if skill else None)
+            return f"Started {job['skill']} job {job['id']}. Use /jobs to check it and /result {job['id']} when it finishes."
         if self._wants_web(text) and not self._is_github_request(text):
             return self.web.research(text)
         selected = self.select_tools(text)
@@ -193,10 +197,11 @@ class PrototypeAgent:
             {
                 "role": "system",
                 "content": (
-                    "You are a concise GitHub assistant. Use a supplied tool whenever the user asks about GitHub facts or actions. "
+                    "You are a concise assistant with guarded MCP tools. Use a supplied tool whenever the user asks for facts or actions it can provide. "
                     "Never invent tool results. Ask one short question if required arguments are missing. "
                     "Writes require confirmation in the host application. Reply in plain text without Markdown. "
-                    "When a tool returns a list, summarize at most the three most relevant items and finish every item cleanly."
+                    "When a tool returns a list, summarize at most the three most relevant items and finish every item cleanly. "
+                    + (f"Active runtime skill: {skill['name']}. {skill['instructions']}" if skill else "")
                 ),
             },
             *[
@@ -262,34 +267,47 @@ def main() -> None:
     parser.add_argument("--check", action="store_true", help="Verify GitHub REST and MCP connectivity")
     args = parser.parse_args()
 
-    token = os.environ.get("GITHUB_TOKEN") or require("GH_TOKEN")
-    gateway = GitHubGateway(token, os.environ.get("GITHUB_MCP_TOOLSETS", "context,repos,issues,pull_requests,actions"))
+    registry = RuntimeRegistry()
+    github_config = registry.mcps["github"]
+    token = os.environ.get("GITHUB_TOKEN") or require(github_config.get("auth_env", "GH_TOKEN"))
+    github = GitHubGateway(token, os.environ.get("GITHUB_MCP_TOOLSETS", github_config.get("toolsets", "context,repos,issues,pull_requests,actions")))
+    gateway = MCPHub(github, registry)
+    cloud = CloudAgentWorker(
+        token,
+        os.environ.get("AGENT_REPOSITORY", os.environ.get("HERMES_REPOSITORY", "TanishC4444/runnerTests")),
+        os.environ.get("AGENT_WORKFLOW", "agent_worker.yml"),
+        registry=registry,
+    )
     if args.check:
         result = gateway.check()
-        result["hermes"] = CloudHermesWorker(
-            token,
-            os.environ.get("HERMES_REPOSITORY", "TanishC4444/runnerTests"),
-            os.environ.get("HERMES_WORKFLOW", "hermes_worker.yml"),
-        ).status()
+        result["cloud_agents"] = cloud.status()
+        result["registry"] = registry.public_status()
         print(json.dumps(result, indent=2))
         if result["mode"] != "mcp":
             raise SystemExit(2)
         return
 
-    agent = PrototypeAgent(gateway, require("GROQ_API_KEY"), os.environ.get("GROQ_MODEL", DEFAULT_MODEL))
-    hermes = CloudHermesWorker(
-        token,
-        os.environ.get("HERMES_REPOSITORY", "TanishC4444/runnerTests"),
-        os.environ.get("HERMES_WORKFLOW", "hermes_worker.yml"),
+    agent = PrototypeAgent(
+        gateway,
+        require("GROQ_API_KEY"),
+        os.environ.get("GROQ_MODEL", DEFAULT_MODEL),
+        registry,
     )
-    background = BackgroundAgentManager(agent.web, hermes, agent.synthesize)
+    background = BackgroundAgentManager(
+        agent.web,
+        cloud,
+        agent.synthesize,
+        registry=registry,
+        storage_path=ROOT / "runtime_data" / "jobs.json",
+    )
     agent.attach_background(background)
     check = gateway.check()
     print(f"GitHub connected as {check['github_user']} via {check['mode']} ({check['tool_count']} tools).")
     dashboard = DashboardServer(
         background,
         gateway,
-        hermes,
+        cloud,
+        registry,
         port=int(os.environ.get("DASHBOARD_PORT", "8765")),
     )
     dashboard.start()
@@ -316,10 +334,27 @@ def main() -> None:
             if text in ("/quit", "/exit"):
                 return
             if text == "/help":
-                print("Enter=voice · /tools · /jobs · /result JOB_ID · /quit")
+                print("Enter=voice · /tools · /mcps · /skills · /agents · /run SKILL REQUEST · /jobs · /result JOB_ID · /quit")
                 continue
             if text == "/tools":
                 print("\n".join(tool.name for tool in gateway.tools()))
+                continue
+            if text == "/mcps":
+                print("\n".join(f"{item['id']} · {item['name']}" for item in registry.enabled("mcps")))
+                continue
+            if text == "/skills":
+                print("\n".join(f"{item['id']} · {item['name']} · agents: {', '.join(item['agents']) or 'foreground only'}" for item in registry.enabled("skills")))
+                continue
+            if text == "/agents":
+                print("\n".join(f"{item['id']} · {item['model']} · GitHub-hosted" for item in registry.enabled("agents")))
+                continue
+            if text.startswith("/run "):
+                parts = text.split(maxsplit=2)
+                if len(parts) < 3 or parts[1] not in registry.skills:
+                    print("Use /run SKILL REQUEST. Run /skills to see valid skill ids.")
+                else:
+                    job = background.submit(parts[2], parts[1])
+                    print(f"Started {job['skill']} job {job['id']}.")
                 continue
             if text == "/jobs":
                 jobs = background.list()

@@ -14,10 +14,11 @@ ROOT = Path(__file__).resolve().parent
 
 
 class DashboardServer:
-    def __init__(self, jobs: Any, github: Any, hermes: Any, host: str = "127.0.0.1", port: int = 8765):
+    def __init__(self, jobs: Any, github: Any, hermes: Any, registry: Any, host: str = "127.0.0.1", port: int = 8765):
         self.jobs = jobs
         self.github = github
         self.hermes = hermes
+        self.registry = registry
         self.host = host
         self.port = port
         self.started_at = time.time()
@@ -41,6 +42,7 @@ class DashboardServer:
             "github": external["github"],
             "hermes": external["hermes"],
             "jobs": self.jobs.list(),
+            "registry": self.registry.public_status(),
             "voice": {"location": "local", "model": "Vosk English", "mode": "press Enter to speak"},
             "web": {"primary": "Groq Compound Mini", "fallback": "DuckDuckGo"},
         }

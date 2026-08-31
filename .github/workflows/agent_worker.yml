@@ -1,0 +1,77 @@
+name: Cloud Agent Worker
+run-name: Agent ${{ inputs.job_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Correlation ID used by the local dashboard
+        required: true
+        type: string
+      profile:
+        description: Enabled profile id from config/agents.json
+        required: true
+        type: choice
+        options:
+          - hermes_analyst
+          - qwen_coder
+          - llama_reviewer
+      objective:
+        description: Bounded analysis request; never interpreted as shell code
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-agent-${{ inputs.job_id }}
+  cancel-in-progress: false
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore this profile's model cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ollama/models
+          key: ollama-${{ inputs.profile }}-linux-v1
+
+      - name: Install isolated Ollama runtime
+        run: curl -fsSL https://ollama.com/install.sh | sh
+
+      - name: Start Ollama and pull the allowlisted model
+        env:
+          AGENT_PROFILE: ${{ inputs.profile }}
+        run: |
+          case "$AGENT_PROFILE" in
+            hermes_analyst) MODEL="hermes3:3b" ;;
+            qwen_coder) MODEL="qwen2.5-coder:3b" ;;
+            llama_reviewer) MODEL="llama3.2:3b" ;;
+            *) echo "Unknown profile" >&2; exit 2 ;;
+          esac
+          ollama serve > /tmp/ollama.log 2>&1 &
+          for attempt in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:11434/api/tags && break
+            sleep 1
+          done
+          ollama pull "$MODEL"
+
+      - name: Run bounded analysis
+        env:
+          AGENT_PROFILE: ${{ inputs.profile }}
+          OBJECTIVE: ${{ inputs.objective }}
+        run: python3 .github/scripts/cloud_agent.py
+
+      - name: Upload result checkpoint
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-${{ inputs.job_id }}
+          path: agent_result.json
+          if-no-files-found: error
+          retention-days: 3

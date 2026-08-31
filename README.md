@@ -1,68 +1,95 @@
-# runnerTests — simplified prototype
+# runnerTests — extensible voice + agent prototype
 
-This is one text-and-voice assistant with GitHub MCP, current web research, and
-multi-agent background work. Voice is transcribed locally with Vosk; Qwen
-handles the main conversation; Groq Compound Mini searches the web; and Hermes
-3 runs through Ollama only on disposable GitHub-hosted Actions runners.
+One command starts a typed/voice assistant, guarded MCP tools, web research,
+background agent teams, and a local monitoring dashboard. The main Qwen chat
+stays responsive while small open models run on disposable GitHub Actions
+runners. Ollama and its models are never installed on this Mac.
 
-## The only files you need for the prototype
+## Start it
 
-- `prototype.py` — launch command, chat loop, tool selection, and write approval.
-- `github_mcp.py` — GitHub MCP connection and a limited REST read fallback.
-- `voice_input.py` — pause-based offline microphone transcription.
-- `background_agents.py` — web researcher, local Hermes analyst, and job manager.
-- `dashboard_server.py` and `dashboard/` — local read-only operations monitor.
-- `.github/workflows/hermes_worker.yml` — GitHub-hosted Ollama/Hermes worker.
-- `model/` — the bundled offline English speech model.
-- `.env` — your two local credentials; it is ignored by Git.
-- `tests/test_prototype.py` — fast tests that do not make network calls.
+1. Copy `.env.example` to `.env` if needed.
+2. Put your GitHub token in `GH_TOKEN` and your Groq key in `GROQ_API_KEY`.
+3. Install packages with `python3 -m pip install -r requirements.txt`.
+4. Push this version to `main` so GitHub can see `agent_worker.yml`.
+5. Check connections with `python3 prototype.py --check`.
+6. Launch with `python3 prototype.py`.
+7. Open the dashboard URL printed in the terminal, normally `http://127.0.0.1:8765`.
 
-## Setup
+At the prompt, type normally or press Enter on an empty line and speak. Voice
+becomes text inside the same conversation; there is no separate voice mode.
 
-1. Copy `.env.example` to `.env` if `.env` does not already exist.
-2. Set `GH_TOKEN` to a GitHub token with access to the repositories you want.
-3. Set `GROQ_API_KEY`.
-4. Install dependencies: `python3 -m pip install -r requirements.txt`.
-5. Verify the GitHub MCP connection: `python3 prototype.py --check`.
-6. Start everything: `python3 prototype.py`.
-7. Open the printed dashboard URL, normally `http://127.0.0.1:8765`.
+Useful commands:
 
-Try: `List my recently updated repositories`, `Read README.md from
-TanishC4444/runnerTests`, or `Show recent workflow runs for runnerTests`.
+- `/tools` — available MCP tools.
+- `/mcps`, `/skills`, `/agents` — enabled extension definitions.
+- `/run code_plan describe what to build` — start one exact team.
+- `/jobs` and `/result JOB_ID` — inspect background work.
+- `/quit` — stop the local app.
 
-At the normal prompt, type a request or press Enter without typing to activate
-the microphone. Speak and pause for about three quarters of a second. The
-transcript is used in the same conversation as typed input.
+Natural wording also works. For example, “use coding agents in the background
+to plan a Python API” selects the code-planning team. “Deep research this in
+the background” selects web research, Hermes analysis, and Llama review.
 
-Current web questions such as `search the web for today's AI news` automatically
-use Groq Compound Mini web search. To start a background team naturally, say
-`in the background, use multiple agents to research ...`. Check progress with
-`/jobs` and read a finished answer with `/result JOB_ID`.
+## The small set of moving parts
 
-## Cloud Hermes agent
+- `prototype.py` — the unified type/voice prompt, Qwen conversation, tool selection, commands, and write approval.
+- `mcp_hub.py` and `github_mcp.py` — one combined MCP catalog. GitHub has a limited read fallback; extra MCPs use Streamable HTTP.
+- `runtime_registry.py` — loads and validates the three extension registries.
+- `config/mcps.json` — MCP locations and names of environment variables containing their bearer tokens. It never contains secrets.
+- `config/skills.json` — trigger phrases, instructions, MCP needs, and agent teams. A runtime skill is a reusable routing recipe.
+- `config/agents.json` — allowlisted GitHub-hosted model profiles, roles, and output limits.
+- `background_agents.py` — parallel jobs, web research, Actions dispatch, artifact collection, and local checkpoints.
+- `.github/workflows/agent_worker.yml` — isolated, read-only cloud worker.
+- `.github/scripts/cloud_agent.py` — bounded Ollama call used inside that worker.
+- `dashboard_server.py` and `dashboard/index.html` — local, read-only monitor.
+- `voice_input.py` and `model/` — offline speech-to-text on this Mac.
+- `runtime_data/jobs.json` — restart-safe local job history; generated and ignored by Git.
 
-Nothing from Ollama is installed or downloaded on your Mac. When a background
-job starts, the app dispatches `hermes_worker.yml` to GitHub Actions. The hosted
-runner restores a cache for the roughly 2 GB Hermes 3B model, starts Ollama,
-runs the bounded analysis, and uploads a short result artifact. On a cache miss,
-GitHub downloads the model once and stores it for future runs. Qwen then
-synthesizes the web and Hermes results while your main chat stays available.
+## Add an MCP
 
-The dashboard shows GitHub MCP health, voice and web status, local background
-job steps, and recent cloud Hermes runs. It binds only to `127.0.0.1` and never
-returns credentials to the browser.
+Add an enabled entry to `config/mcps.json` with a unique id, an HTTPS URL, and
+optionally an `auth_env`. Put that token in `.env`, never in the JSON file.
+Restart the app. Tools from an added server appear as `serverid__toolname`, so
+two servers cannot collide. Tools with no MCP `readOnlyHint` are treated as
+writes and require approval.
 
-The prototype sends only the single best-matching tool to Qwen on each model
-call. This keeps the request under the current 8,000-token-per-minute Groq tier.
-Read-only calls run immediately. Any MCP tool not advertised as read-only shows
-its exact arguments and asks for confirmation before it runs.
+This prototype supports remote Streamable HTTP MCPs with bearer tokens. MCPs
+that require a browser OAuth exchange, stdio process, or custom headers need a
+small transport adapter before they can be enabled.
 
-## Connection behavior
+## Add a skill or cloud agent
 
-The MCP endpoint is `https://api.githubcopilot.com/mcp/`. Toolsets are sent in
-the `X-MCP-Toolsets` header rather than combined in the URL path. The MCP
-session is reused across tool discovery and calls.
+Add a skill recipe to `config/skills.json`. Its `agents` must name enabled
+profiles from `config/agents.json`. Add a cloud profile to `config/agents.json`,
+then add the same profile id/model mapping to the workflow choice list and shell
+`case`. This deliberate two-place allowlist prevents an edited request from
+turning into arbitrary runner execution.
 
-If MCP is unavailable, three basic reads (`get_me`, repository listing, and
-file reading) remain available through GitHub's REST API. `--check` exits with
-an error in fallback mode so an MCP failure cannot be mistaken for success.
+Cloud agents only analyze and return text. They cannot push code, mutate a
+repository, execute user-provided shell, or call MCP tools. Repository writes
+remain in the foreground Qwen/MCP loop where the exact arguments are shown and
+you must approve them. This separates cheap autonomous thinking from
+consequential actions.
+
+## How one background job flows
+
+1. Qwen/rules match the request to a skill.
+2. The job manager starts the skill's independent agents in parallel.
+3. Web work uses Groq Compound Mini when enabled.
+4. Each model profile dispatches `agent_worker.yml` to a fresh GitHub runner.
+5. The runner restores its Ollama cache, runs one bounded prompt, and uploads a three-day result artifact.
+6. The local app downloads each artifact and asks Qwen to synthesize them.
+7. Job state is checkpointed locally and displayed on the dashboard throughout.
+
+## Limits you should know
+
+- The current Groq tier still limits Qwen requests/tokens. Only the best matching MCP tool is offered per turn and responses stay short.
+- Every cloud profile consumes GitHub Actions minutes. Public/private allowances depend on your GitHub plan.
+- The three cached models use roughly 2 GB each. GitHub's default repository cache allowance is 10 GB, and caches unused for seven days can be evicted.
+- Each cloud run is capped at 30 minutes and 1,200 generated tokens; objectives are capped at 5,000 characters. Artifacts expire after three days.
+- This is a prototype orchestration runtime, not a secure multi-tenant service. The dashboard binds to localhost and exposes no credentials or mutation API.
+- Background models create plans/reviews, not commits. A future code-execution worker should use a temporary branch, tests, and explicit merge approval.
+
+The configured Ollama tags are `hermes3:3b`, `qwen2.5-coder:3b`, and
+`llama3.2:3b`. They are intentionally small enough for standard GitHub-hosted
+runners and the repository cache budget.

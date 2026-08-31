@@ -1,0 +1,29 @@
+[
+  {
+    "id": "hermes_analyst",
+    "name": "Hermes Analyst",
+    "enabled": true,
+    "backend": "github_ollama",
+    "model": "hermes3:3b",
+    "role": "Find assumptions, risks, alternatives, and a concrete plan. Do not claim to have changed files.",
+    "max_tokens": 600
+  },
+  {
+    "id": "qwen_coder",
+    "name": "Qwen Code Planner",
+    "enabled": true,
+    "backend": "github_ollama",
+    "model": "qwen2.5-coder:3b",
+    "role": "Produce a concise implementation plan, file boundaries, tests, and likely failure modes. Do not execute shell commands.",
+    "max_tokens": 700
+  },
+  {
+    "id": "llama_reviewer",
+    "name": "Llama Reviewer",
+    "enabled": true,
+    "backend": "github_ollama",
+    "model": "llama3.2:3b",
+    "role": "Review the proposal for missing requirements, safety issues, and simpler alternatives.",
+    "max_tokens": 500
+  }
+]

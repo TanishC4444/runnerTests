@@ -1,6 +1,7 @@
 .env
 control_data/
 agent_output/
+runtime_data/
 *.mp3
 __pycache__/
 *.pyc

@@ -27,7 +27,7 @@
     header p { margin: 0; color: var(--muted); }
     .live { display: flex; align-items: center; gap: 8px; color: var(--muted); }
     .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 16px var(--green); }
-    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+    .grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
     .card, .panel { border: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 92%, transparent); border-radius: 15px; box-shadow: 0 18px 60px rgba(0,0,0,.15); }
     .card { padding: 16px; min-height: 126px; }
     .label { color: var(--muted); font-size: 12px; }
@@ -35,6 +35,7 @@
     .detail { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
     .ok { color: var(--green); } .warn { color: var(--amber); } .bad { color: var(--red); }
     .content { display: grid; grid-template-columns: 1.2fr .8fr; gap: 12px; margin-top: 12px; }
+    .extensions { margin-top: 12px; }
     .panel { padding: 18px; min-height: 280px; }
     .panel-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
     h2 { margin: 0; font-size: 16px; }
@@ -59,14 +60,15 @@
 <body>
   <main>
     <header>
-      <div><div class="eyebrow">Assistant operations</div><h1>Runner Monitor</h1><p>One view for voice, tools, research, and cloud model work.</p></div>
+      <div><div class="eyebrow">Assistant operations</div><h1>Runtime Monitor</h1><p>Voice, MCP tools, reusable skills, and isolated cloud agents.</p></div>
       <div class="live"><span class="dot"></span><span id="refresh">Connecting…</span></div>
     </header>
     <section class="grid">
       <article class="card"><div class="label">GitHub MCP</div><div class="value" id="github-value">—</div><div class="detail" id="github-detail">Checking connection</div></article>
-      <article class="card"><div class="label">Cloud Hermes</div><div class="value" id="hermes-value">—</div><div class="detail" id="hermes-detail">Checking workflow</div></article>
+      <article class="card"><div class="label">Cloud agents</div><div class="value" id="hermes-value">—</div><div class="detail" id="hermes-detail">Checking workflow</div></article>
       <article class="card"><div class="label">Voice input</div><div class="value ok">Local</div><div class="detail" id="voice-detail">Vosk English · Enter to speak</div></article>
       <article class="card"><div class="label">Web research</div><div class="value ok">Ready</div><div class="detail" id="web-detail">Compound Mini · DuckDuckGo fallback</div></article>
+      <article class="card"><div class="label">Extensions</div><div class="value ok" id="extension-value">—</div><div class="detail" id="extension-detail">Loading registries</div></article>
     </section>
     <section class="content">
       <article class="panel">
@@ -74,9 +76,13 @@
         <div id="jobs"><div class="empty">No background work yet.<br>Ask the assistant to “use multiple agents in the background.”</div></div>
       </article>
       <article class="panel">
-        <div class="panel-head"><h2>GitHub-hosted model runs</h2><span class="count">Hermes 3 · 3B</span></div>
+        <div class="panel-head"><h2>GitHub-hosted model runs</h2><span class="count" id="model-count">Loading models</span></div>
         <div id="runs"><div class="empty">No cloud runs yet.</div></div>
       </article>
+    </section>
+    <section class="extensions panel">
+      <div class="panel-head"><h2>Enabled runtime extensions</h2><span class="count">Edit config/*.json to expand</span></div>
+      <div class="steps" id="extensions"><span class="step">Loading…</span></div>
     </section>
     <footer id="uptime">Local dashboard · credentials never sent to this page</footer>
   </main>
@@ -102,7 +108,16 @@
         document.querySelector("#github-detail").textContent = `${data.github.github_user || "unknown user"} · ${data.github.tool_count || 0} tools`;
         document.querySelector("#hermes-value").textContent = data.hermes.available ? "GitHub-hosted" : "Unavailable";
         document.querySelector("#hermes-value").className = `value ${data.hermes.available ? "ok" : "bad"}`;
-        document.querySelector("#hermes-detail").textContent = `${data.hermes.model} · ${data.hermes.workflow}`;
+        document.querySelector("#hermes-detail").textContent = `${(data.hermes.models || []).length} profiles · ${data.hermes.workflow}`;
+        const registry = data.registry || {mcps: [], skills: [], agents: []};
+        document.querySelector("#extension-value").textContent = `${registry.skills.length} skills`;
+        document.querySelector("#extension-detail").textContent = `${registry.mcps.length} MCPs · ${registry.agents.length} cloud agents`;
+        document.querySelector("#model-count").textContent = (data.hermes.models || []).join(" · ");
+        document.querySelector("#extensions").innerHTML = [
+          ...registry.mcps.map(item => `<span class="step completed">MCP · ${esc(item.name)}</span>`),
+          ...registry.skills.map(item => `<span class="step">Skill · ${esc(item.name)}</span>`),
+          ...registry.agents.map(item => `<span class="step running">Agent · ${esc(item.name)} · ${esc(item.model)}</span>`)
+        ].join("");
         document.querySelector("#jobs").innerHTML = renderJobs(data.jobs);
         document.querySelector("#runs").innerHTML = renderRuns(data.hermes.runs || []);
         document.querySelector("#refresh").textContent = `Updated ${new Date().toLocaleTimeString()}`;

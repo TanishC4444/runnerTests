@@ -1,0 +1,32 @@
+[
+  {
+    "id": "deep_research",
+    "name": "Deep Research",
+    "enabled": true,
+    "triggers": ["deep research", "research in the background", "use multiple agents", "multi-agent"],
+    "agents": ["hermes_analyst", "llama_reviewer"],
+    "mcp_servers": [],
+    "use_web": true,
+    "instructions": "Compare current sources, expose disagreement, and preserve source URLs."
+  },
+  {
+    "id": "code_plan",
+    "name": "Code Planning Team",
+    "enabled": true,
+    "triggers": ["code in the background", "build in the background", "plan the implementation", "use coding agents"],
+    "agents": ["qwen_coder", "llama_reviewer"],
+    "mcp_servers": ["github"],
+    "use_web": false,
+    "instructions": "Return a bounded implementation plan and verification checklist. Writes remain in the foreground approval loop."
+  },
+  {
+    "id": "github_ops",
+    "name": "GitHub Operations",
+    "enabled": true,
+    "triggers": ["github", "repository", "repo", "pull request", "workflow"],
+    "agents": [],
+    "mcp_servers": ["github"],
+    "use_web": false,
+    "instructions": "Use GitHub MCP facts. Ask for missing owner, repository, or branch. Require approval before writes."
+  }
+]

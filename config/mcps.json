@@ -1,0 +1,17 @@
+[
+  {
+    "id": "github",
+    "name": "GitHub MCP",
+    "enabled": true,
+    "url": "https://api.githubcopilot.com/mcp/",
+    "auth_env": "GH_TOKEN",
+    "toolsets": "context,repos,issues,pull_requests,actions"
+  },
+  {
+    "id": "example",
+    "name": "Example MCP (disabled)",
+    "enabled": false,
+    "url": "http://127.0.0.1:9000/mcp",
+    "auth_env": "EXAMPLE_MCP_TOKEN"
+  }
+]
