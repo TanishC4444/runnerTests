@@ -20,3 +20,5 @@ All 12 existing offline tests passed. Microphone capture, speech recognition, re
 The detailed guide explains tool approval, extension registries, and the differences between local voice work and remote inference.
 
 [Detailed project notes](docs/project-guide.md)
+
+![Actual local preview](docs/local-preview.jpg)
